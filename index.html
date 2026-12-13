@@ -29,6 +29,12 @@
           if (saved === 'dark' || (!saved && prefersDark)) {
             document.documentElement.classList.add('dark');
           }
+          var params = new URLSearchParams(window.location.search);
+          var hasMat = Boolean((params.get('material') || params.get('book') || '').trim());
+          var redirFlag = params.get('redirect') || params.get('autodownload');
+          if (hasMat && (redirFlag === '1' || redirFlag === 'true')) {
+            document.documentElement.style.display = 'none';
+          }
         } catch (e) {}
       })();
     </script>

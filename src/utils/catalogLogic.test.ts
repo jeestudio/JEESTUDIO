@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { STUDY_MATERIALS } from '../data/materials';
 import { buildZipArchive } from '../../serverZip';
 import {
+  buildDirectServerRedirectUrl,
   buildRedirectUrl,
   createCustomMaterialRecord,
   filterMaterials,
@@ -304,6 +305,13 @@ test('resolveReturnUrl returns explicit returnTo or document.referrer and preven
       'https://jeestudio.example.com/?material=notes-123&redirect=1',
     ),
     null,
+  );
+});
+
+test('buildDirectServerRedirectUrl generates clean background server redirect URL', () => {
+  assert.equal(
+    buildDirectServerRedirectUrl('https://jeestudio.netlify.app/', 'hc-verma-vol-1-a1b2c3'),
+    'https://jeestudio.netlify.app/r/hc-verma-vol-1-a1b2c3',
   );
 });
 

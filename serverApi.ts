@@ -776,37 +776,55 @@ function buildApiRouter(): express.Router {
     }
   });
 
-  router.get('/materials/:id/download', async (req, res) => {
+  async function handleDirectMaterialDownload(
+    res: Response,
+    rawId: string,
+    options?: { fallthroughOnNotFound?: boolean },
+  ): Promise<boolean> {
     try {
-      const safeId = sanitizeSafeId(req.params.id);
+      const safeId = sanitizeSafeId(rawId);
       if (!safeId) {
+        if (options?.fallthroughOnNotFound) return false;
         res.status(400).json({ error: 'Invalid material identifier.' });
-        return;
+        return true;
       }
+
       const store = await readStore();
       const record = store.uploadedMaterials.find(
         (m) => m.id === safeId || m.slug === safeId,
       );
+
       if (!record) {
+        const builtin = STUDY_MATERIALS.find(
+          (m) => m.id === safeId || m.slug === safeId,
+        );
+        const targetUrl = builtin?.driveUrl || builtin?.mirrors[0]?.url;
+        if (builtin && targetUrl) {
+          store.downloadCounts[builtin.id] = (store.downloadCounts[builtin.id] || 0) + 1;
+          await writeStore(store);
+          res.redirect(302, targetUrl);
+          return true;
+        }
+        if (options?.fallthroughOnNotFound) return false;
         res.status(404).json({ error: 'Material not found.' });
-        return;
+        return true;
       }
 
       if (record.sourceKind === 'drive' && record.driveUrl) {
         const check = normalizeDriveUrl(record.driveUrl);
         if (!check.valid) {
           res.status(400).json({ error: 'Stored Drive link is invalid.' });
-          return;
+          return true;
         }
         store.downloadCounts[record.id] = (store.downloadCounts[record.id] || 0) + 1;
         await writeStore(store);
         res.redirect(302, check.directUrl);
-        return;
+        return true;
       }
 
       if (!record.storedFileName) {
         res.status(404).json({ error: 'Uploaded PDF not found.' });
-        return;
+        return true;
       }
 
       const downloadName = sanitizeFileName(record.fileName || `${record.slug}.pdf`);
@@ -816,7 +834,7 @@ function buildApiRouter(): express.Router {
         const sizeBytes = await headTigrisPdf(record.storedFileName);
         if (sizeBytes === null) {
           res.status(404).json({ error: 'PDF file is missing on Tigris storage.' });
-          return;
+          return true;
         }
 
         store.downloadCounts[record.id] = (store.downloadCounts[record.id] || 0) + 1;
@@ -836,13 +854,13 @@ function buildApiRouter(): express.Router {
             { expiresIn: 300 },
           );
           res.redirect(302, signedUrl);
-          return;
+          return true;
         }
 
         const pdfBuffer = await readPdfBuffer(record.storedFileName);
         if (!pdfBuffer) {
           res.status(404).json({ error: 'PDF file is missing on Tigris storage.' });
-          return;
+          return true;
         }
 
         res.setHeader('Content-Type', 'application/pdf');
@@ -851,13 +869,13 @@ function buildApiRouter(): express.Router {
           `attachment; filename="${downloadName}"`,
         );
         res.send(pdfBuffer);
-        return;
+        return true;
       }
 
       const filePath = resolveLocalUploadPath(record.storedFileName);
       if (!filePath || !fs.existsSync(filePath)) {
         res.status(404).json({ error: 'PDF file is missing on server.' });
-        return;
+        return true;
       }
 
       store.downloadCounts[record.id] = (store.downloadCounts[record.id] || 0) + 1;
@@ -869,11 +887,35 @@ function buildApiRouter(): express.Router {
         `attachment; filename="${downloadName}"`,
       );
       res.sendFile(filePath);
+      return true;
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to download material.',
       });
+      return true;
     }
+  }
+
+  router.get('/materials/:id/download', async (req, res) => {
+    await handleDirectMaterialDownload(res, req.params.id);
+  });
+
+  router.get('/r/:id', async (req, res) => {
+    await handleDirectMaterialDownload(res, req.params.id);
+  });
+
+  router.get('/redirect', async (req, res) => {
+    const rawSlug =
+      typeof req.query.material === 'string'
+        ? req.query.material
+        : typeof req.query.book === 'string'
+          ? req.query.book
+          : '';
+    if (!rawSlug.trim()) {
+      res.redirect(302, '/');
+      return;
+    }
+    await handleDirectMaterialDownload(res, rawSlug);
   });
 
   router.get('/admin/status', async (req, res) => {
@@ -1271,5 +1313,33 @@ export function createApiApp(): express.Express {
   const apiRouter = buildApiRouter();
   app.use('/api', apiRouter);
   app.use('/.netlify/functions/api', apiRouter);
+
+  app.get('/r/:id', (req, res, next) => {
+    req.url = `/r/${encodeURIComponent(req.params.id)}`;
+    apiRouter(req, res, next);
+  });
+
+  app.get('/', (req, res, next) => {
+    const rawMaterial =
+      typeof req.query.material === 'string'
+        ? req.query.material.trim()
+        : typeof req.query.book === 'string'
+          ? req.query.book.trim()
+          : '';
+    const redirectFlag =
+      typeof req.query.redirect === 'string'
+        ? req.query.redirect
+        : typeof req.query.autodownload === 'string'
+          ? req.query.autodownload
+          : '';
+    if (rawMaterial && (redirectFlag === '1' || redirectFlag === 'true')) {
+      const qs = new URLSearchParams({ material: rawMaterial }).toString();
+      req.url = `/redirect?${qs}`;
+      apiRouter(req, res, next);
+      return;
+    }
+    next();
+  });
+
   return app;
 }

@@ -13,6 +13,40 @@
   force = true
 
 [[redirects]]
+  from = "/r/*"
+  to = "/.netlify/functions/api/r/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/"
+  to = "/.netlify/functions/api/redirect"
+  status = 200
+  force = true
+  query = {material = ":material", redirect = "1"}
+
+[[redirects]]
+  from = "/"
+  to = "/.netlify/functions/api/redirect"
+  status = 200
+  force = true
+  query = {material = ":material", redirect = "true"}
+
+[[redirects]]
+  from = "/"
+  to = "/.netlify/functions/api/redirect"
+  status = 200
+  force = true
+  query = {material = ":material", autodownload = "1"}
+
+[[redirects]]
+  from = "/"
+  to = "/.netlify/functions/api/redirect"
+  status = 200
+  force = true
+  query = {book = ":book", redirect = "1"}
+
+[[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200

@@ -205,6 +205,15 @@ export function buildRedirectUrl(
   return qs ? `${cleanOrigin}/?${qs}` : `${cleanOrigin}/`;
 }
 
+export function buildDirectServerRedirectUrl(
+  baseOrigin: string,
+  materialSlug: string,
+): string {
+  const cleanOrigin = baseOrigin.replace(/\/+$/, '');
+  const slug = materialSlug.trim();
+  return slug ? `${cleanOrigin}/r/${encodeURIComponent(slug)}` : `${cleanOrigin}/`;
+}
+
 export function validateCustomMaterial(input: CustomMaterialInput): string | null {
   if (!input.title.trim()) {
     return 'Enter a material title.';

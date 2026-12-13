@@ -16,7 +16,10 @@ import type {
   StudyMaterial,
   Subject,
 } from '../types/material';
-import { buildRedirectUrl, normalizeDriveUrl } from '../utils/catalogLogic';
+import {
+  buildDirectServerRedirectUrl,
+  normalizeDriveUrl,
+} from '../utils/catalogLogic';
 
 interface AdminWorkspaceProps {
   materials: StudyMaterial[];
@@ -89,12 +92,9 @@ export function AdminWorkspace({
 
   const getUniqueAutoDownloadUrl = (slug: string): string => {
     if (typeof window !== 'undefined') {
-      return buildRedirectUrl(window.location.origin, {
-        materialSlug: slug,
-        autoRedirect: true,
-      });
+      return buildDirectServerRedirectUrl(window.location.origin, slug);
     }
-    return `/?material=${slug}&redirect=1`;
+    return `/r/${encodeURIComponent(slug)}`;
   };
 
   useEffect(() => {
@@ -1147,7 +1147,7 @@ export function AdminWorkspace({
                   Unique Auto-Download Links (Uploaded Materials)
                 </h2>
                 <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                  Share these links anywhere — clicking a link redirects to JEESTUDIO and automatically downloads the PDF or opens the Google Drive file with zero extra clicks.
+                  Share these links anywhere — clicking a link redirects through the JEESTUDIO server in the background (no frontend visible) and immediately downloads the PDF or opens the Drive file.
                 </p>
               </div>
               <span className="font-mono text-xs font-semibold text-zinc-500 tabular-nums dark:text-zinc-400">

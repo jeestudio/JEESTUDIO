@@ -59,6 +59,8 @@ export default function App() {
   const [uploadedRecords, setUploadedRecords] = useState<UploadedMaterialApiRecord[]>([]);
   const [downloadCounts, setDownloadCounts] = useState<Record<string, number>>({});
   const [totalDownloads, setTotalDownloads] = useState<number>(0);
+  const [catalogLoaded, setCatalogLoaded] = useState<boolean>(false);
+  const [redirectNotFound, setRedirectNotFound] = useState<boolean>(false);
 
   const [customMaterials, setCustomMaterials] = useState<StudyMaterial[]>(() => {
     try {
@@ -98,6 +100,8 @@ export default function App() {
       }
     } catch {
       // Offline / network fallback keeps built-in catalog functional
+    } finally {
+      setCatalogLoaded(true);
     }
   }, []);
 
@@ -141,6 +145,39 @@ export default function App() {
       ) ?? null
     );
   }, [allMaterials, activeMaterialId]);
+
+  const isBackgroundRedirect = Boolean(
+    initialInbound.materialSlug && initialInbound.autoRedirect,
+  );
+
+  useEffect(() => {
+    if (!isBackgroundRedirect || typeof window === 'undefined') return;
+    const slug = initialInbound.materialSlug;
+    if (!slug) return;
+
+    if (activeMaterial) {
+      const targetUrl =
+        activeMaterial.isUploadedPdf && activeMaterial.downloadUrl
+          ? activeMaterial.downloadUrl
+          : activeMaterial.sourceKind === 'drive' && activeMaterial.driveUrl
+            ? `/r/${encodeURIComponent(activeMaterial.slug)}`
+            : activeMaterial.mirrors[0]?.url ||
+              `/r/${encodeURIComponent(activeMaterial.slug)}`;
+
+      if (activeMaterial.isCustom && activeMaterial.mirrors[0]?.url) {
+        window.location.replace(activeMaterial.mirrors[0].url);
+        return;
+      }
+
+      window.location.replace(targetUrl);
+      return;
+    }
+
+    if (catalogLoaded) {
+      setRedirectNotFound(true);
+      document.documentElement.style.display = '';
+    }
+  }, [isBackgroundRedirect, initialInbound.materialSlug, activeMaterial, catalogLoaded]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -276,6 +313,10 @@ export default function App() {
       document.getElementById('link-builder')?.scrollIntoView({ behavior: 'smooth' });
     }, 30);
   };
+
+  if (isBackgroundRedirect && !redirectNotFound) {
+    return null;
+  }
 
   return (
     <div className="min-h-screen bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
