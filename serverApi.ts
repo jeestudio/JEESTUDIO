@@ -5,6 +5,7 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  PutBucketCorsCommand,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
@@ -81,46 +82,84 @@ interface TigrisConfig {
   region: string;
 }
 
-function getTigrisConfig(): TigrisConfig | null {
-  const accessKeyId = (
+function cleanEnvValue(raw: string | undefined): string {
+  const trimmed = (raw || '').trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function normalizeS3Endpoint(raw: string, bucket: string): string {
+  const cleaned = cleanEnvValue(raw);
+  if (!cleaned) return 'https://t3.storage.dev';
+  const withScheme = /^https?:\/\//i.test(cleaned)
+    ? cleaned
+    : `https://${cleaned}`;
+  try {
+    const parsed = new URL(withScheme);
+    if (bucket && parsed.hostname.toLowerCase().startsWith(`${bucket.toLowerCase()}.`)) {
+      parsed.hostname = parsed.hostname.slice(bucket.length + 1);
+    }
+    return parsed.origin;
+  } catch {
+    return 'https://t3.storage.dev';
+  }
+}
+
+function getTigrisEnvPresence() {
+  const accessKeyId = cleanEnvValue(
     process.env.TIGRIS_STORAGE_ACCESS_KEY_ID ||
-    process.env.AWS_ACCESS_KEY_ID ||
-    process.env.TIGRIS_ACCESS_KEY_ID ||
-    process.env.TIGRIS_API_KEY ||
-    ''
-  ).trim();
+      process.env.AWS_ACCESS_KEY_ID ||
+      process.env.TIGRIS_ACCESS_KEY_ID ||
+      process.env.TIGRIS_ACCESS_KEY ||
+      process.env.TIGRIS_API_KEY,
+  );
 
-  const secretAccessKey = (
+  const secretAccessKey = cleanEnvValue(
     process.env.TIGRIS_STORAGE_SECRET_ACCESS_KEY ||
-    process.env.AWS_SECRET_ACCESS_KEY ||
-    process.env.TIGRIS_SECRET_ACCESS_KEY ||
-    ''
-  ).trim();
+      process.env.AWS_SECRET_ACCESS_KEY ||
+      process.env.TIGRIS_SECRET_ACCESS_KEY ||
+      process.env.TIGRIS_SECRET_KEY,
+  );
 
-  const bucket = (
+  const bucket = cleanEnvValue(
     process.env.TIGRIS_STORAGE_BUCKET ||
-    process.env.TIGRIS_BUCKET_NAME ||
-    process.env.TIGRIS_BUCKET ||
-    process.env.AWS_BUCKET_NAME ||
-    ''
-  ).trim();
+      process.env.TIGRIS_BUCKET_NAME ||
+      process.env.TIGRIS_BUCKET ||
+      process.env.AWS_BUCKET_NAME,
+  );
+
+  const endpoint = normalizeS3Endpoint(
+    process.env.TIGRIS_STORAGE_ENDPOINT ||
+      process.env.TIGRIS_ENDPOINT ||
+      process.env.AWS_ENDPOINT_URL_S3 ||
+      process.env.AWS_ENDPOINT_URL ||
+      'https://t3.storage.dev',
+    bucket,
+  );
+
+  const region = cleanEnvValue(process.env.AWS_REGION) || 'auto';
+
+  return { accessKeyId, secretAccessKey, bucket, endpoint, region };
+}
+
+function getTigrisConfig(): TigrisConfig | null {
+  const { accessKeyId, secretAccessKey, bucket, endpoint, region } =
+    getTigrisEnvPresence();
 
   if (!accessKeyId || !secretAccessKey || !bucket) {
     return null;
   }
 
-  const endpoint = (
-    process.env.TIGRIS_STORAGE_ENDPOINT ||
-    process.env.AWS_ENDPOINT_URL ||
-    'https://t3.storage.dev'
-  ).trim();
-
-  const region = (process.env.AWS_REGION || 'auto').trim();
-
   return { accessKeyId, secretAccessKey, bucket, endpoint, region };
 }
 
 let cachedS3Client: { key: string; client: S3Client } | null = null;
+const corsConfiguredBuckets = new Set<string>();
 
 function getTigrisClient(): { client: S3Client; bucket: string } | null {
   const cfg = getTigrisConfig();
@@ -133,6 +172,8 @@ function getTigrisClient(): { client: S3Client; bucket: string } | null {
         region: cfg.region,
         endpoint: cfg.endpoint,
         forcePathStyle: false,
+        requestChecksumCalculation: 'WHEN_REQUIRED',
+        responseChecksumValidation: 'WHEN_REQUIRED',
         credentials: {
           accessKeyId: cfg.accessKeyId,
           secretAccessKey: cfg.secretAccessKey,
@@ -141,6 +182,35 @@ function getTigrisClient(): { client: S3Client; bucket: string } | null {
     };
   }
   return { client: cachedS3Client.client, bucket: cfg.bucket };
+}
+
+async function ensureTigrisCors(
+  client: S3Client,
+  bucket: string,
+): Promise<string | null> {
+  if (corsConfiguredBuckets.has(bucket)) return null;
+  try {
+    await client.send(
+      new PutBucketCorsCommand({
+        Bucket: bucket,
+        CORSConfiguration: {
+          CORSRules: [
+            {
+              AllowedOrigins: ['*'],
+              AllowedMethods: ['GET', 'PUT', 'POST', 'HEAD', 'DELETE'],
+              AllowedHeaders: ['*'],
+              ExposeHeaders: ['ETag'],
+              MaxAgeSeconds: 3600,
+            },
+          ],
+        },
+      }),
+    );
+    corsConfiguredBuckets.add(bucket);
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message : 'Unable to auto-configure bucket CORS.';
+  }
 }
 
 export function isTigrisConfigured(): boolean {
@@ -813,10 +883,20 @@ function buildApiRouter(): express.Router {
       const configured = Boolean(envPasscode) || Boolean(store.adminHash);
       const token = getBearerToken(req);
       const authenticated = Boolean(token && verifyToken(token));
+      const presence = getTigrisEnvPresence();
       res.json({
         configured,
         authenticated,
         tigrisEnabled: isTigrisConfigured(),
+        ...(authenticated
+          ? {
+              storageDiagnostics: {
+                hasAccessKey: Boolean(presence.accessKeyId),
+                hasSecretKey: Boolean(presence.secretAccessKey),
+                hasBucket: Boolean(presence.bucket),
+              },
+            }
+          : {}),
       });
     } catch (err) {
       res.status(500).json({
@@ -942,6 +1022,8 @@ function buildApiRouter(): express.Router {
       const id = `${slugBase || 'jee-material'}-${suffix}`;
       const storedFileName = `${id}.pdf`;
 
+      const corsWarning = await ensureTigrisCors(tigris.client, tigris.bucket);
+
       const uploadUrl = await getSignedUrl(
         tigris.client,
         new PutObjectCommand({
@@ -952,7 +1034,12 @@ function buildApiRouter(): express.Router {
         { expiresIn: 300 },
       );
 
-      res.json({ id, storedFileName, uploadUrl });
+      res.json({
+        id,
+        storedFileName,
+        uploadUrl,
+        ...(corsWarning ? { corsWarning } : {}),
+      });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to create Tigris upload URL.',

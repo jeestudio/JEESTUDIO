@@ -54,6 +54,11 @@ export function AdminWorkspace({
 }: AdminWorkspaceProps) {
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [tigrisEnabled, setTigrisEnabled] = useState<boolean>(false);
+  const [storageDiagnostics, setStorageDiagnostics] = useState<{
+    hasAccessKey: boolean;
+    hasSecretKey: boolean;
+    hasBucket: boolean;
+  } | null>(null);
   const [passcode, setPasscode] = useState('');
   const [confirmPasscode, setConfirmPasscode] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
@@ -105,10 +110,16 @@ export function AdminWorkspace({
           configured?: boolean;
           authenticated?: boolean;
           tigrisEnabled?: boolean;
+          storageDiagnostics?: {
+            hasAccessKey: boolean;
+            hasSecretKey: boolean;
+            hasBucket: boolean;
+          };
         };
         if (cancelled) return;
         setConfigured(Boolean(data.configured));
         setTigrisEnabled(Boolean(data.tigrisEnabled));
+        setStorageDiagnostics(data.storageDiagnostics ?? null);
         if (adminToken && !data.authenticated) {
           onSetAdminToken(null);
         }
@@ -270,8 +281,22 @@ export function AdminWorkspace({
 
     setUploadBusy(true);
     try {
+      const readJsonSafe = async <T extends { error?: string }>(
+        response: Response,
+      ): Promise<T> => {
+        const text = await response.text();
+        if (!text) return {} as T;
+        try {
+          return JSON.parse(text) as T;
+        } catch {
+          return {
+            error: `Server returned HTTP ${response.status}: ${text.replace(/<[^>]+>/g, ' ').trim().slice(0, 140)}`,
+          } as T;
+        }
+      };
+
       let res: Response;
-      if (tigrisEnabled && selectedFile.size > 4 * 1024 * 1024) {
+      if (tigrisEnabled && selectedFile.size > 3.5 * 1024 * 1024) {
         const presignRes = await fetch('/api/admin/upload-url', {
           method: 'POST',
           headers: {
@@ -284,28 +309,47 @@ export function AdminWorkspace({
             fileSizeBytes: selectedFile.size,
           }),
         });
-        const presignData = (await presignRes.json()) as {
+        const presignData = await readJsonSafe<{
           id?: string;
           storedFileName?: string;
           uploadUrl?: string;
+          corsWarning?: string;
           error?: string;
-        };
-        if (!presignRes.ok || !presignData.uploadUrl || !presignData.id || !presignData.storedFileName) {
+        }>(presignRes);
+        if (
+          !presignRes.ok ||
+          !presignData.uploadUrl ||
+          !presignData.id ||
+          !presignData.storedFileName
+        ) {
           if (presignRes.status === 401) {
             onSetAdminToken(null);
           }
-          setUploadError(presignData.error || 'Failed to prepare Tigris upload URL.');
+          setUploadError(
+            presignData.error || `Failed to prepare Tigris upload URL (HTTP ${presignRes.status}).`,
+          );
           return;
         }
 
-        const putRes = await fetch(presignData.uploadUrl, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/pdf' },
-          body: selectedFile,
-        });
-        if (!putRes.ok) {
+        let putRes: Response;
+        try {
+          putRes = await fetch(presignData.uploadUrl, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/pdf' },
+            body: selectedFile,
+          });
+        } catch (putErr) {
+          const reason = putErr instanceof Error ? putErr.message : 'Network/CORS error';
           setUploadError(
-            'Direct Tigris upload failed. Verify Tigris CORS allows PUT from this domain, or upload a PDF under 4 MB.',
+            `Direct Tigris upload blocked (${reason}).${presignData.corsWarning ? ` Bucket CORS auto-setup note: ${presignData.corsWarning}.` : ''} Ensure your Tigris bucket CORS allows PUT & GET from this site and AllowedHeaders: *.`,
+          );
+          return;
+        }
+
+        if (!putRes.ok) {
+          const putText = await putRes.text().catch(() => '');
+          setUploadError(
+            `Tigris rejected the PDF upload (HTTP ${putRes.status})${putText ? `: ${putText.slice(0, 140)}` : ''}.`,
           );
           return;
         }
@@ -353,15 +397,15 @@ export function AdminWorkspace({
         });
       }
 
-      const data = (await res.json()) as {
+      const data = await readJsonSafe<{
         material?: { id: string; slug: string; title: string };
         error?: string;
-      };
+      }>(res);
       if (!res.ok) {
         if (res.status === 401) {
           onSetAdminToken(null);
         }
-        setUploadError(data.error || 'Failed to upload PDF.');
+        setUploadError(data.error || `Failed to upload PDF (HTTP ${res.status}).`);
         return;
       }
       await onRefreshCatalog();
@@ -384,8 +428,10 @@ export function AdminWorkspace({
       setSelectedFile(null);
       const fileInput = document.getElementById('admin-pdf-file') as HTMLInputElement | null;
       if (fileInput) fileInput.value = '';
-    } catch {
-      setUploadError('Failed to upload PDF file.');
+    } catch (err) {
+      setUploadError(
+        err instanceof Error && err.message ? err.message : 'Failed to upload PDF file.',
+      );
     } finally {
       setUploadBusy(false);
     }
@@ -587,6 +633,28 @@ export function AdminWorkspace({
         </div>
       ) : (
         <div className="mt-8 space-y-10">
+          {!tigrisEnabled &&
+            typeof window !== 'undefined' &&
+            window.location.hostname !== 'localhost' &&
+            window.location.hostname !== '127.0.0.1' && (
+              <div
+                role="alert"
+                className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"
+              >
+                <p className="font-semibold">
+                  Tigris Object Storage is not connected on this deployment.
+                </p>
+                <p className="mt-1">
+                  Add{' '}
+                  {storageDiagnostics && !storageDiagnostics.hasAccessKey ? 'TIGRIS_STORAGE_ACCESS_KEY_ID, ' : ''}
+                  {storageDiagnostics && !storageDiagnostics.hasSecretKey ? 'TIGRIS_STORAGE_SECRET_ACCESS_KEY, ' : ''}
+                  {storageDiagnostics && !storageDiagnostics.hasBucket ? 'TIGRIS_STORAGE_BUCKET ' : ''}
+                  {!storageDiagnostics ? 'TIGRIS_STORAGE_ACCESS_KEY_ID, TIGRIS_STORAGE_SECRET_ACCESS_KEY, and TIGRIS_STORAGE_BUCKET ' : ''}
+                  in Netlify Site settings → Environment variables (Functions scope), then redeploy.
+                </p>
+              </div>
+            )}
+
           {/* 4-column Analytics KPI Strip */}
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
             <div className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
